@@ -187,8 +187,13 @@
     ].join('\n');
     (document.head || document.documentElement).appendChild(style);
 
+    let likeSyncTimer = null;
     const mo = new MutationObserver(function () {
-      syncLikeStateFromDom();
+      if (likeSyncTimer !== null) return;
+      likeSyncTimer = setTimeout(function () {
+        likeSyncTimer = null;
+        syncLikeStateFromDom();
+      }, 250);
     });
     mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-label', 'class'] });
 

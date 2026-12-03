@@ -112,6 +112,7 @@ class WebPlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Synchronized
     fun updateMedia(snap: WebMediaSnapshot) {
         if (snap.title.isBlank()) return
         lastSnapshot = snap
@@ -135,9 +136,13 @@ class WebPlaybackService : Service() {
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 }
             }.getOrNull()
-            if (bmp != null && lastArtworkUrl == url) {
-                cachedArtwork = bmp
-                lastSnapshot?.let { publishSessionAndNotification(it, bmp) }
+            if (bmp != null) {
+                synchronized(this@WebPlaybackService) {
+                    if (lastArtworkUrl == url) {
+                        cachedArtwork = bmp
+                        lastSnapshot?.let { publishSessionAndNotification(it, bmp) }
+                    }
+                }
             }
         }
     }
@@ -203,11 +208,17 @@ class WebPlaybackService : Service() {
         val notif = notifBuilder.build()
 
         if (!isForeground) {
-            isForeground = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            val started = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                } else {
+                    startForeground(NOTIF_ID, notif)
+                }
+            }.isSuccess
+            if (started) {
+                isForeground = true
             } else {
-                startForeground(NOTIF_ID, notif)
+                notificationManager.notify(NOTIF_ID, notif)
             }
         } else {
             notificationManager.notify(NOTIF_ID, notif)

@@ -17,8 +17,14 @@ import org.json.JSONObject
  */
 class YmNativeBridge(
     private val webViewProvider: () -> WebView?,
+    private val onOpenSettings: () -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @JavascriptInterface
+    fun openSettings() {
+        mainHandler.post { onOpenSettings() }
+    }
 
     @JavascriptInterface
     fun sendMessage(reqId: String, payloadJson: String) {
@@ -57,12 +63,9 @@ class YmNativeBridge(
                         } else {
                             if (app.catalogRepository.currentSnapshot() == null) {
                                 val snap = app.catalogRepository.load(false)
-                                app.refreshCatalog(false)
-                                app.trackMatcher.search(query, 40)
-                                buildSearchJson(app, query, snap.totalCount)
-                            } else {
-                                buildSearchJson(app, query, 0)
+                                app.applySnapshot(snap)
                             }
+                            buildSearchJson(app, query)
                         }
                     }
                     "stage-capture-stop" -> JSONObject().put("ok", true)
@@ -102,30 +105,35 @@ class YmNativeBridge(
                 val old = app.prefs.enabled
                 val next = obj.optBoolean("enabled", true)
                 app.prefs.enabled = next
+                app.updateUiState { it.copy(enabled = next) }
                 changes["enabled"] = old to next
             }
             if (obj.has("themeEnabled")) {
                 val old = app.prefs.themeEnabled
                 val next = obj.optBoolean("themeEnabled", true)
                 app.prefs.themeEnabled = next
+                app.updateUiState { it.copy(themeEnabled = next) }
                 changes["themeEnabled"] = old to next
             }
             if (obj.has("stageMode")) {
                 val old = app.prefs.stageMode
                 val next = obj.optString("stageMode", "cover")
                 app.prefs.stageMode = next
+                app.updateUiState { it.copy(stageMode = next) }
                 changes["stageMode"] = old to next
             }
             if (obj.has("stageIntensity")) {
                 val old = app.prefs.stageIntensity
-                val next = obj.optInt("stageIntensity", 65)
+                val next = obj.optInt("stageIntensity", 65).coerceIn(0, 100)
                 app.prefs.stageIntensity = next
+                app.updateUiState { it.copy(stageIntensity = next) }
                 changes["stageIntensity"] = old to next
             }
             if (obj.has("stageParticles")) {
                 val old = app.prefs.stageParticles
                 val next = obj.optBoolean("stageParticles", false)
                 app.prefs.stageParticles = next
+                app.updateUiState { it.copy(stageParticles = next) }
                 changes["stageParticles"] = old to next
             }
         }
@@ -204,7 +212,7 @@ class YmNativeBridge(
         }
     }
 
-    private fun buildSearchJson(app: YmWebApp, query: String, unused: Int): JSONObject {
+    private fun buildSearchJson(app: YmWebApp, query: String): JSONObject {
         val matches = app.trackMatcher.search(query, limit = 40)
         val arr = JSONArray()
         for (r in matches) {

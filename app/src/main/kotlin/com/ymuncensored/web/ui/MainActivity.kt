@@ -6,9 +6,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.view.View
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -38,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,6 +56,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,6 +86,10 @@ class MainActivity : ComponentActivity() {
     private var webView: WebView? = null
     private lateinit var nativeBridge: YmNativeBridge
     private val showSettingsSheet = mutableStateOf(false)
+    private val pageLoading = mutableStateOf(true)
+    private val loadProgress = mutableIntStateOf(0)
+    private val pageError = mutableStateOf<String?>(null)
+    private var pendingOpenRestored = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -96,7 +105,10 @@ class MainActivity : ComponentActivity() {
         }
 
         WebPlaybackService.start(this)
-        nativeBridge = YmNativeBridge { webView }
+        nativeBridge = YmNativeBridge(
+            webViewProvider = { webView },
+            onOpenSettings = { showSettingsSheet.value = true },
+        )
         WebPlaybackService.commandListener = { cmd, arg ->
             nativeBridge.sendMediaCommand(cmd, arg)
         }
@@ -123,6 +135,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by YmWebApp.instance.uiState.collectAsState()
             val sheetOpen by showSettingsSheet
+            val loading by pageLoading
+            val progress by loadProgress
+            val errorMsg by pageError
 
             Box(
                 modifier = Modifier
@@ -138,6 +153,36 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                 )
+
+                if (loading && errorMsg == null) {
+                    LinearProgressIndicator(
+                        progress = { (progress.coerceIn(5, 100)) / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .align(Alignment.TopCenter),
+                        color = Color(0xFFD9FF65),
+                        trackColor = Color.Transparent,
+                    )
+                }
+
+                if (errorMsg != null) {
+                    WebErrorOverlay(
+                        message = errorMsg.orEmpty(),
+                        onRetry = {
+                            pageError.value = null
+                            pageLoading.value = true
+                            webView?.loadUrl(YANDEX_MUSIC_URL)
+                        },
+                        onClearAndRetry = {
+                            pageError.value = null
+                            pageLoading.value = true
+                            webView?.clearCache(true)
+                            webView?.loadUrl(YANDEX_MUSIC_URL)
+                        },
+                        onOpenSettings = { showSettingsSheet.value = true },
+                    )
+                }
 
                 if (sheetOpen) {
                     SettingsBottomSheet(
@@ -220,7 +265,11 @@ class MainActivity : ComponentActivity() {
             ACTION_OPEN_SETTINGS -> showSettingsSheet.value = true
             ACTION_OPEN_RESTORED -> {
                 showSettingsSheet.value = false
-                nativeBridge.dispatchExtensionMessage(JSONObject().put("kind", "open-restored"))
+                if (webView != null) {
+                    nativeBridge.dispatchExtensionMessage(JSONObject().put("kind", "open-restored"))
+                } else {
+                    pendingOpenRestored = true
+                }
             }
         }
     }
@@ -228,13 +277,16 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createOptimizedWebView(ctx: android.content.Context, docStartScript: String): WebView {
         return WebView(ctx).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setBackgroundColor(android.graphics.Color.parseColor("#0C0D0F"))
 
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
+                allowContentAccess = true
+                loadsImagesAutomatically = true
+                blockNetworkImage = false
+                blockNetworkLoads = false
                 mediaPlaybackRequiresUserGesture = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 useWideViewPort = true
@@ -263,7 +315,28 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    loadProgress.intValue = newProgress
+                    if (newProgress >= 95) {
+                        pageLoading.value = false
+                    }
+                }
+
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                        val level = consoleMessage.messageLevel()
+                        val text = "[${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}"
+                        if (level == ConsoleMessage.MessageLevel.ERROR) {
+                            Log.e(TAG, text)
+                        } else {
+                            Log.d(TAG, text)
+                        }
+                    }
+                    return true
+                }
+            }
+
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -278,19 +351,77 @@ class MainActivity : ComponentActivity() {
                     request: WebResourceRequest?,
                 ): WebResourceResponse? {
                     val host = request?.url?.host?.lowercase() ?: return null
-                    if (isBlockedTracker(host, request.url.path.orEmpty())) {
-                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    val path = request.url.path.orEmpty()
+                    if (isBlockedTracker(host, path)) {
+                        val mime = if (path.endsWith(".js", ignoreCase = true)) "application/javascript" else "text/plain"
+                        return WebResourceResponse(
+                            mime,
+                            "utf-8",
+                            200,
+                            "OK",
+                            mapOf("Access-Control-Allow-Origin" to "*"),
+                            ByteArrayInputStream(ByteArray(0)),
+                        )
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    pageLoading.value = true
+                    pageError.value = null
                     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
                         url != null && ALLOWED_HOST_REGEX.containsMatchIn(url)
                     ) {
                         view?.evaluateJavascript(docStartScript, null)
                     }
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    pageLoading.value = false
+                    if (pendingOpenRestored) {
+                        pendingOpenRestored = false
+                        nativeBridge.dispatchExtensionMessage(JSONObject().put("kind", "open-restored"))
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    super.onReceivedError(view, request, error)
+                    val errText = "${error?.errorCode}: ${error?.description}"
+                    Log.e(TAG, "onReceivedError url=${request?.url} main=${request?.isForMainFrame} $errText")
+                    if (request?.isForMainFrame == true) {
+                        pageLoading.value = false
+                        pageError.value = "Не удалось загрузить Яндекс Музыку ($errText)"
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?,
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    val code = errorResponse?.statusCode ?: return
+                    if (request?.isForMainFrame == true && code >= 400) {
+                        Log.e(TAG, "onReceivedHttpError url=${request.url} code=$code")
+                        pageLoading.value = false
+                        pageError.value = "Сервер вернул HTTP $code"
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    Log.e(TAG, "WebView render process gone didCrash=${detail?.didCrash()}")
+                    pageLoading.value = false
+                    pageError.value = "Процесс WebView завершился, нажмите «Повторить»"
+                    return true
                 }
             }
         }
@@ -305,6 +436,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "YmWebView"
         private const val YANDEX_MUSIC_URL = "https://music.yandex.ru/"
         private const val ACTION_OPEN_SETTINGS = "com.ymuncensored.web.ACTION_OPEN_SETTINGS"
         private const val ACTION_OPEN_RESTORED = "com.ymuncensored.web.ACTION_OPEN_RESTORED"
@@ -338,6 +470,7 @@ private fun SettingsBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var repoInput by remember(state.customRepo) { mutableStateOf(state.customRepo) }
+    var repoError by remember { mutableStateOf(false) }
     var cacheMb by remember { mutableStateOf(formatMb(YmWebApp.instance.cacheSizeBytes())) }
 
     val bg = Color(0xFF0C0D0F)
@@ -485,8 +618,12 @@ private fun SettingsBottomSheet(
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = repoInput,
-                    onValueChange = { repoInput = it },
+                    onValueChange = {
+                        repoInput = it
+                        repoError = false
+                    },
                     singleLine = true,
+                    isError = repoError,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = text,
@@ -495,11 +632,24 @@ private fun SettingsBottomSheet(
                         unfocusedBorderColor = border,
                     ),
                 )
+                if (repoError) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Формат: owner/repo (например, Meowt3/ym-uncensored-custom-db)",
+                        color = Color(0xFFFF6B6B),
+                        fontSize = 11.sp,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = {
                         val t = repoInput.trim()
-                        if (CatalogAllowlist.isValidRepoSlug(t)) onSaveCustomRepo(t)
+                        if (CatalogAllowlist.isValidRepoSlug(t)) {
+                            repoError = false
+                            onSaveCustomRepo(t)
+                        } else {
+                            repoError = true
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
                     modifier = Modifier.fillMaxWidth(),
@@ -532,6 +682,69 @@ private fun SettingsBottomSheet(
             }
 
             Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun WebErrorOverlay(
+    message: String,
+    onRetry: () -> Unit,
+    onClearAndRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val bg = Color(0xFF0C0D0F)
+    val surface = Color(0xFF16181C)
+    val border = Color(0xFF2C2F36)
+    val text = Color(0xFFF4F3EF)
+    val muted = Color(0xFF9A9DA6)
+    val accent = Color(0xFFD9FF65)
+    val accentInk = Color(0xFF121A08)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bg)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        SheetCard(surface, border) {
+            Text(
+                "Яндекс Музыка не открылась",
+                color = text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(message, color = muted, fontSize = 12.sp)
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onRetry,
+                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Повторить", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onClearAndRetry,
+                    border = BorderStroke(1.dp, border),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Сбросить кэш", color = text, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    border = BorderStroke(1.dp, border),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Настройки", color = accent, fontSize = 12.sp)
+                }
+            }
         }
     }
 }

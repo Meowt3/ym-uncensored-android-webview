@@ -24,6 +24,7 @@ object ExtensionInjector {
 
     private val DOM_JS_FILES = listOf(
         "shim/media-bridge.js",
+        "shim/settings-entry.js",
         "extension/search.js",
         "extension/theme.js",
         "extension/wave-decoration.js",

@@ -130,16 +130,20 @@ class YmWebApp : Application() {
         appScope.launch {
             _uiState.update { it.copy(refreshing = true) }
             val snap = catalogRepository.load(force = force)
-            trackMatcher = TrackMatcher(snap.entries.values)
-            _uiState.update {
-                it.copy(
-                    refreshing = false,
-                    totalCount = snap.totalCount,
-                    restoredCount = snap.restoredCount,
-                    catalogError = snap.error,
-                )
-            }
+            applySnapshot(snap)
             onDone?.invoke(snap)
+        }
+    }
+
+    fun applySnapshot(snap: CatalogSnapshot) {
+        trackMatcher = TrackMatcher(snap.entries.values)
+        _uiState.update {
+            it.copy(
+                refreshing = false,
+                totalCount = snap.totalCount,
+                restoredCount = snap.restoredCount,
+                catalogError = snap.error,
+            )
         }
     }
 
