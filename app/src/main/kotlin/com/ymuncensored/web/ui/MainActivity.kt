@@ -2,14 +2,14 @@ package com.ymuncensored.web.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
-import android.webkit.ConsoleMessage
+import android.view.ViewGroup
 import android.webkit.CookieManager
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -85,11 +85,10 @@ class MainActivity : ComponentActivity() {
 
     private var webView: WebView? = null
     private lateinit var nativeBridge: YmNativeBridge
+    private lateinit var defaultUa: String
     private val showSettingsSheet = mutableStateOf(false)
-    private val pageLoading = mutableStateOf(true)
     private val loadProgress = mutableIntStateOf(0)
     private val pageError = mutableStateOf<String?>(null)
-    private var pendingOpenRestored = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -98,6 +97,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WebView.setWebContentsDebuggingEnabled(true)
+        defaultUa = WebSettings.getDefaultUserAgent(this)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -105,10 +107,7 @@ class MainActivity : ComponentActivity() {
         }
 
         WebPlaybackService.start(this)
-        nativeBridge = YmNativeBridge(
-            webViewProvider = { webView },
-            onOpenSettings = { showSettingsSheet.value = true },
-        )
+        nativeBridge = YmNativeBridge { webView }
         WebPlaybackService.commandListener = { cmd, arg ->
             nativeBridge.sendMediaCommand(cmd, arg)
         }
@@ -135,9 +134,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val uiState by YmWebApp.instance.uiState.collectAsState()
             val sheetOpen by showSettingsSheet
-            val loading by pageLoading
             val progress by loadProgress
-            val errorMsg by pageError
+            val errMsg by pageError
 
             Box(
                 modifier = Modifier
@@ -154,9 +152,9 @@ class MainActivity : ComponentActivity() {
                     },
                 )
 
-                if (loading && errorMsg == null) {
+                if (progress in 1..99) {
                     LinearProgressIndicator(
-                        progress = { (progress.coerceIn(5, 100)) / 100f },
+                        progress = { progress / 100f },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(2.dp)
@@ -166,22 +164,37 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (errorMsg != null) {
-                    WebErrorOverlay(
-                        message = errorMsg.orEmpty(),
-                        onRetry = {
-                            pageError.value = null
-                            pageLoading.value = true
-                            webView?.loadUrl(YANDEX_MUSIC_URL)
-                        },
-                        onClearAndRetry = {
-                            pageError.value = null
-                            pageLoading.value = true
-                            webView?.clearCache(true)
-                            webView?.loadUrl(YANDEX_MUSIC_URL)
-                        },
-                        onOpenSettings = { showSettingsSheet.value = true },
-                    )
+                if (errMsg != null) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        color = Color(0xFF16181C),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFF2C2F36)),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("Не удалось открыть Яндекс Музыку", color = Color.White, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            Text(errMsg ?: "", color = Color(0xFF9A9DA6), fontSize = 12.sp)
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    pageError.value = null
+                                    webView?.loadUrl(YANDEX_MUSIC_URL)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFD9FF65),
+                                    contentColor = Color(0xFF121A08),
+                                ),
+                            ) {
+                                Text("Повторить", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
 
                 if (sheetOpen) {
@@ -198,6 +211,15 @@ class MainActivity : ComponentActivity() {
                             app.prefs.enabled = next
                             app.updateUiState { it.copy(enabled = next) }
                             nativeBridge.notifyStorageChange(mapOf("enabled" to (old to next)))
+                        },
+                        onToggleDesktopMode = { next ->
+                            val app = YmWebApp.instance
+                            app.prefs.desktopMode = next
+                            app.updateUiState { it.copy(desktopMode = next) }
+                            webView?.let { wv ->
+                                wv.settings.userAgentString = buildUserAgent(defaultUa, next)
+                                wv.reload()
+                            }
                         },
                         onToggleTheme = { next ->
                             val app = YmWebApp.instance
@@ -254,7 +276,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (isFinishing) {
+            CookieManager.getInstance().flush()
             WebPlaybackService.commandListener = null
+            webView?.stopLoading()
             webView?.destroy()
             webView = null
         }
@@ -265,192 +289,154 @@ class MainActivity : ComponentActivity() {
             ACTION_OPEN_SETTINGS -> showSettingsSheet.value = true
             ACTION_OPEN_RESTORED -> {
                 showSettingsSheet.value = false
-                if (webView != null) {
-                    nativeBridge.dispatchExtensionMessage(JSONObject().put("kind", "open-restored"))
-                } else {
-                    pendingOpenRestored = true
-                }
+                nativeBridge.dispatchExtensionMessage(JSONObject().put("kind", "open-restored"))
             }
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createOptimizedWebView(ctx: android.content.Context, docStartScript: String): WebView {
-        return WebView(ctx).apply {
-            setBackgroundColor(android.graphics.Color.parseColor("#0C0D0F"))
+    private fun createOptimizedWebView(ctx: Context, docStartScript: String): WebView {
+        val wv = WebView(ctx)
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        wv.overScrollMode = WebView.OVER_SCROLL_NEVER
+        wv.setBackgroundColor(android.graphics.Color.parseColor("#0C0D0F"))
 
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                allowContentAccess = true
-                loadsImagesAutomatically = true
-                blockNetworkImage = false
-                blockNetworkLoads = false
-                mediaPlaybackRequiresUserGesture = false
-                cacheMode = WebSettings.LOAD_DEFAULT
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                javaScriptCanOpenWindowsAutomatically = true
-                setSupportMultipleWindows(false)
-                // Clean desktop-class Chromium UA so Yandex Music serves the full web player that Yandex-Music-UnCensored targets
-                userAgentString = DESKTOP_UA
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(false)
+            setSupportMultipleWindows(false)
+            allowFileAccess = false
+            allowContentAccess = false
+            userAgentString = buildUserAgent(defaultUa, YmWebApp.instance.prefs.desktopMode)
+        }
+
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(wv, true)
+        }
+
+        wv.addJavascriptInterface(nativeBridge, "YmNativeBridge")
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                wv,
+                docStartScript,
+                ALLOWED_ORIGINS,
+            )
+        }
+
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                loadProgress.intValue = newProgress
             }
+        }
 
-            val currentWebView = this
-            CookieManager.getInstance().apply {
-                setAcceptCookie(true)
-                setAcceptThirdPartyCookies(currentWebView, true)
-            }
-
-            addJavascriptInterface(nativeBridge, "YmNativeBridge")
-
-            // Exact document_start injection before Yandex Music webpack executes
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                WebViewCompat.addDocumentStartJavaScript(
-                    this,
-                    docStartScript,
-                    ALLOWED_ORIGINS,
-                )
-            }
-
-            webChromeClient = object : WebChromeClient() {
-                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    loadProgress.intValue = newProgress
-                    if (newProgress >= 95) {
-                        pageLoading.value = false
-                    }
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase() ?: return true
+                if (scheme != "http" && scheme != "https") {
+                    // Block yandexmusic://, intent://, market:// redirects
+                    return true
                 }
-
-                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                    if (consoleMessage != null) {
-                        val level = consoleMessage.messageLevel()
-                        val text = "[${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] ${consoleMessage.message()}"
-                        if (level == ConsoleMessage.MessageLevel.ERROR) {
-                            Log.e(TAG, text)
-                        } else {
-                            Log.d(TAG, text)
-                        }
+                val host = uri.host?.lowercase().orEmpty()
+                if (EXTERNAL_STORE_HOSTS.any { host == it || host.endsWith(".$it") }) {
+                    // Ignore automatic app-store / "Open in App" redirects without user tap
+                    if (request.hasGesture()) {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     }
                     return true
                 }
+                return false
             }
 
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean {
-                    val scheme = request?.url?.scheme?.lowercase() ?: return false
-                    return scheme != "http" && scheme != "https"
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                val host = request?.url?.host?.lowercase() ?: return null
+                if (host.startsWith("mc.yandex.") || host.startsWith("mc.webvisor.")) {
+                    return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
+                return super.shouldInterceptRequest(view, request)
+            }
 
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): WebResourceResponse? {
-                    val host = request?.url?.host?.lowercase() ?: return null
-                    val path = request.url.path.orEmpty()
-                    if (isBlockedTracker(host, path)) {
-                        val mime = if (path.endsWith(".js", ignoreCase = true)) "application/javascript" else "text/plain"
-                        return WebResourceResponse(
-                            mime,
-                            "utf-8",
-                            200,
-                            "OK",
-                            mapOf("Access-Control-Allow-Origin" to "*"),
-                            ByteArrayInputStream(ByteArray(0)),
-                        )
-                    }
-                    return super.shouldInterceptRequest(view, request)
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                pageError.value = null
+                if (!url.isNullOrBlank()) {
+                    YmWebApp.instance.updateUiState { it.copy(currentUrl = url) }
                 }
-
-                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                    super.onPageStarted(view, url, favicon)
-                    pageLoading.value = true
-                    pageError.value = null
-                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
-                        url != null && ALLOWED_HOST_REGEX.containsMatchIn(url)
-                    ) {
-                        view?.evaluateJavascript(docStartScript, null)
-                    }
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    pageLoading.value = false
-                    if (pendingOpenRestored) {
-                        pendingOpenRestored = false
-                        nativeBridge.dispatchExtensionMessage(JSONObject().put("kind", "open-restored"))
-                    }
-                }
-
-                override fun onReceivedError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    error: WebResourceError?,
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+                    url != null && isMusicOrigin(Uri.parse(url))
                 ) {
-                    super.onReceivedError(view, request, error)
-                    val errText = "${error?.errorCode}: ${error?.description}"
-                    Log.e(TAG, "onReceivedError url=${request?.url} main=${request?.isForMainFrame} $errText")
-                    if (request?.isForMainFrame == true) {
-                        pageLoading.value = false
-                        pageError.value = "Не удалось загрузить Яндекс Музыку ($errText)"
-                    }
+                    view?.evaluateJavascript(docStartScript, null)
                 }
+            }
 
-                override fun onReceivedHttpError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    errorResponse: WebResourceResponse?,
-                ) {
-                    super.onReceivedHttpError(view, request, errorResponse)
-                    val code = errorResponse?.statusCode ?: return
-                    if (request?.isForMainFrame == true && code >= 400) {
-                        Log.e(TAG, "onReceivedHttpError url=${request.url} code=$code")
-                        pageLoading.value = false
-                        pageError.value = "Сервер вернул HTTP $code"
-                    }
-                }
-
-                override fun onRenderProcessGone(
-                    view: WebView?,
-                    detail: RenderProcessGoneDetail?,
-                ): Boolean {
-                    Log.e(TAG, "WebView render process gone didCrash=${detail?.didCrash()}")
-                    pageLoading.value = false
-                    pageError.value = "Процесс WebView завершился, нажмите «Повторить»"
-                    return true
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    pageError.value = "${error?.description ?: "Ошибка сети"} (${error?.errorCode ?: 0})"
                 }
             }
         }
+        return wv
     }
 
-    private fun isBlockedTracker(host: String, path: String): Boolean {
-        return host == "mc.yandex.ru" ||
-            host == "mc.yandex.com" ||
-            host == "an.yandex.ru" ||
-            host.endsWith(".mc.yandex.ru") ||
-            (host.endsWith("yandex.ru") && path.startsWith("/clck/"))
+    private fun buildUserAgent(rawDefaultUa: String, desktop: Boolean): String {
+        if (desktop) {
+            val ver = CHROME_VER_REGEX.find(rawDefaultUa)?.groupValues?.get(1) ?: "131.0.0.0"
+            return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$ver Safari/537.36"
+        }
+        // Keep exact device Chromium version so Sec-CH-UA matches; strip only WebView markers
+        return rawDefaultUa
+            .replace("; wv)", ")")
+            .replace(" Version/4.0", "")
+    }
+
+    private fun isMusicOrigin(uri: Uri?): Boolean {
+        if (uri == null || uri.scheme != "https") return false
+        return "https://${uri.host}" in ALLOWED_ORIGINS
     }
 
     companion object {
-        private const val TAG = "YmWebView"
         private const val YANDEX_MUSIC_URL = "https://music.yandex.ru/"
         private const val ACTION_OPEN_SETTINGS = "com.ymuncensored.web.ACTION_OPEN_SETTINGS"
         private const val ACTION_OPEN_RESTORED = "com.ymuncensored.web.ACTION_OPEN_RESTORED"
-        private const val DESKTOP_UA =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private val CHROME_VER_REGEX = Regex("""Chrome/([\d.]+)""")
 
         private val ALLOWED_ORIGINS = setOf(
             "https://music.yandex.ru",
+            "https://next.music.yandex.ru",
             "https://music.yandex.com",
             "https://music.yandex.kz",
             "https://music.yandex.by",
             "https://music.yandex.uz",
         )
-        private val ALLOWED_HOST_REGEX = Regex("""^https://music\.yandex\.(ru|com|kz|by|uz)/""")
+
+        private val EXTERNAL_STORE_HOSTS = listOf(
+            "play.google.com",
+            "apps.apple.com",
+            "appgallery.huawei.com",
+            "apps.rustore.ru",
+            "onelink.me",
+            "app.link",
+        )
     }
 }
 
@@ -461,6 +447,7 @@ private fun SettingsBottomSheet(
     onDismiss: () -> Unit,
     onOpenRestored: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleDesktopMode: (Boolean) -> Unit,
     onToggleTheme: (Boolean) -> Unit,
     onSelectStageMode: (String) -> Unit,
     onChangeIntensity: (Int) -> Unit,
@@ -470,7 +457,6 @@ private fun SettingsBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var repoInput by remember(state.customRepo) { mutableStateOf(state.customRepo) }
-    var repoError by remember { mutableStateOf(false) }
     var cacheMb by remember { mutableStateOf(formatMb(YmWebApp.instance.cacheSizeBytes())) }
 
     val bg = Color(0xFF0C0D0F)
@@ -501,7 +487,6 @@ private fun SettingsBottomSheet(
                 fontWeight = FontWeight.ExtraBold,
             )
 
-            // Anti-censor toggle
             SheetCard(surface, border) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -545,7 +530,24 @@ private fun SettingsBottomSheet(
                 }
             }
 
-            // Visual Theme (original extension settings)
+            SheetCard(surface, border) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Десктоп-версия сайта", color = text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("Перезагружает плеер с Linux Chrome UA", color = muted, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = state.desktopMode,
+                        onCheckedChange = onToggleDesktopMode,
+                        colors = SwitchDefaults.colors(checkedThumbColor = accentInk, checkedTrackColor = accent),
+                    )
+                }
+            }
+
             SheetCard(surface, border) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -554,7 +556,7 @@ private fun SettingsBottomSheet(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Адаптивное оформление", color = text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Фон из обложки, скругления и плеер", color = muted, fontSize = 11.sp)
+                        Text("Фон из обложки (лучше в десктоп-режиме)", color = muted, fontSize = 11.sp)
                     }
                     Switch(
                         checked = state.themeEnabled,
@@ -612,18 +614,13 @@ private fun SettingsBottomSheet(
                 }
             }
 
-            // Custom repo link
             SheetCard(surface, border) {
                 Text("Личный репо (высший приоритет)", color = text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = repoInput,
-                    onValueChange = {
-                        repoInput = it
-                        repoError = false
-                    },
+                    onValueChange = { repoInput = it },
                     singleLine = true,
-                    isError = repoError,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = text,
@@ -632,24 +629,11 @@ private fun SettingsBottomSheet(
                         unfocusedBorderColor = border,
                     ),
                 )
-                if (repoError) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Формат: owner/repo (например, Meowt3/ym-uncensored-custom-db)",
-                        color = Color(0xFFFF6B6B),
-                        fontSize = 11.sp,
-                    )
-                }
                 Spacer(Modifier.height(8.dp))
                 Button(
                     onClick = {
                         val t = repoInput.trim()
-                        if (CatalogAllowlist.isValidRepoSlug(t)) {
-                            repoError = false
-                            onSaveCustomRepo(t)
-                        } else {
-                            repoError = true
-                        }
+                        if (CatalogAllowlist.isValidRepoSlug(t)) onSaveCustomRepo(t)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
                     modifier = Modifier.fillMaxWidth(),
@@ -658,7 +642,6 @@ private fun SettingsBottomSheet(
                 }
             }
 
-            // Cache
             SheetCard(surface, border) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -679,72 +662,13 @@ private fun SettingsBottomSheet(
                         Text("Очистить", color = Color(0xFFFF6B6B), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+                if (state.currentUrl.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("URL: ${state.currentUrl}", color = muted, fontSize = 10.sp)
+                }
             }
 
             Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun WebErrorOverlay(
-    message: String,
-    onRetry: () -> Unit,
-    onClearAndRetry: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    val bg = Color(0xFF0C0D0F)
-    val surface = Color(0xFF16181C)
-    val border = Color(0xFF2C2F36)
-    val text = Color(0xFFF4F3EF)
-    val muted = Color(0xFF9A9DA6)
-    val accent = Color(0xFFD9FF65)
-    val accentInk = Color(0xFF121A08)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bg)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        SheetCard(surface, border) {
-            Text(
-                "Яндекс Музыка не открылась",
-                color = text,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(message, color = muted, fontSize = 12.sp)
-            Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = onRetry,
-                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = accentInk),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Повторить", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onClearAndRetry,
-                    border = BorderStroke(1.dp, border),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Сбросить кэш", color = text, fontSize = 12.sp)
-                }
-                OutlinedButton(
-                    onClick = onOpenSettings,
-                    border = BorderStroke(1.dp, border),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Настройки", color = accent, fontSize = 12.sp)
-                }
-            }
         }
     }
 }

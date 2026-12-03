@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
 
 data class WebUiState(
     val enabled: Boolean = true,
-    val themeEnabled: Boolean = true,
+    val themeEnabled: Boolean = false,
+    val desktopMode: Boolean = false,
     val stageMode: String = "cover",
     val stageIntensity: Int = 65,
     val stageParticles: Boolean = false,
@@ -34,6 +35,7 @@ data class WebUiState(
     val totalCount: Int = 0,
     val restoredCount: Int = 0,
     val catalogError: String = "",
+    val currentUrl: String = "",
 )
 
 class WebPrefs(context: Context) {
@@ -44,8 +46,12 @@ class WebPrefs(context: Context) {
         set(v) = sp.edit().putBoolean("enabled", v).apply()
 
     var themeEnabled: Boolean
-        get() = sp.getBoolean("themeEnabled", true)
+        get() = sp.getBoolean("themeEnabled", false)
         set(v) = sp.edit().putBoolean("themeEnabled", v).apply()
+
+    var desktopMode: Boolean
+        get() = sp.getBoolean("desktopMode", false)
+        set(v) = sp.edit().putBoolean("desktopMode", v).apply()
 
     var stageMode: String
         get() = sp.getString("stageMode", "cover") ?: "cover"
@@ -113,6 +119,7 @@ class YmWebApp : Application() {
         _uiState.value = WebUiState(
             enabled = prefs.enabled,
             themeEnabled = prefs.themeEnabled,
+            desktopMode = prefs.desktopMode,
             stageMode = prefs.stageMode,
             stageIntensity = prefs.stageIntensity,
             stageParticles = prefs.stageParticles,
@@ -130,20 +137,16 @@ class YmWebApp : Application() {
         appScope.launch {
             _uiState.update { it.copy(refreshing = true) }
             val snap = catalogRepository.load(force = force)
-            applySnapshot(snap)
+            trackMatcher = TrackMatcher(snap.entries.values)
+            _uiState.update {
+                it.copy(
+                    refreshing = false,
+                    totalCount = snap.totalCount,
+                    restoredCount = snap.restoredCount,
+                    catalogError = snap.error,
+                )
+            }
             onDone?.invoke(snap)
-        }
-    }
-
-    fun applySnapshot(snap: CatalogSnapshot) {
-        trackMatcher = TrackMatcher(snap.entries.values)
-        _uiState.update {
-            it.copy(
-                refreshing = false,
-                totalCount = snap.totalCount,
-                restoredCount = snap.restoredCount,
-                catalogError = snap.error,
-            )
         }
     }
 
@@ -151,10 +154,6 @@ class YmWebApp : Application() {
         _uiState.update(block)
     }
 
-    /**
-     * Fetches validated MP3 bytes from LRU disk cache or allowed GitHub URL and returns Base64
-     * for unmodified bridge.js / player.js / search.js.
-     */
     suspend fun fetchAudioBase64(rawTrackId: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (!prefs.enabled) return@withContext false to "Выключено"
         val id = CatalogAllowlist.normalizeId(rawTrackId)
