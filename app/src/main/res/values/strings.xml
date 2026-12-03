@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Я.Музыка UnCensored</string>
+    <string name="shortcut_settings_short">Настройки</string>
+    <string name="shortcut_settings_long">Настройки UnCensored</string>
+    <string name="shortcut_restored_short">Восстановленные</string>
+    <string name="shortcut_restored_long">Поиск восстановленных треков</string>
+    <string name="action_dislike">Дизлайк</string>
+    <string name="action_like">Лайк</string>
+</resources>

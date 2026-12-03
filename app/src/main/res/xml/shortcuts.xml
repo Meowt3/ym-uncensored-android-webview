@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="open_settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_wave"
+        android:shortcutShortLabel="@string/shortcut_settings_short"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="com.ymuncensored.web.ACTION_OPEN_SETTINGS"
+            android:targetPackage="com.ymuncensored.web"
+            android:targetClass="com.ymuncensored.web.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_restored"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_wave"
+        android:shortcutShortLabel="@string/shortcut_restored_short"
+        android:shortcutLongLabel="@string/shortcut_restored_long">
+        <intent
+            android:action="com.ymuncensored.web.ACTION_OPEN_RESTORED"
+            android:targetPackage="com.ymuncensored.web"
+            android:targetClass="com.ymuncensored.web.ui.MainActivity" />
+    </shortcut>
+</shortcuts>
