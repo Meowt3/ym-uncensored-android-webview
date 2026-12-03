@@ -11,14 +11,31 @@
   const messageListeners = new Set();
   let seq = 0;
 
+  if (!window.__ymNativeResolveHandlers) {
+    window.__ymNativeResolveHandlers = new Set();
+  }
+  const prevNativeResolve = typeof window.__ymNativeResolve === 'function' ? window.__ymNativeResolve : null;
+
   window.__ymNativeResolve = function (reqId, jsonStr) {
     const entry = pending.get(reqId);
-    if (!entry) return;
-    pending.delete(reqId);
-    try {
-      entry.resolve(JSON.parse(jsonStr));
-    } catch (e) {
-      entry.resolve({ ok: false, error: 'Invalid bridge response' });
+    if (entry) {
+      pending.delete(reqId);
+      try {
+        entry.resolve(JSON.parse(jsonStr));
+      } catch (e) {
+        entry.resolve({ ok: false, error: 'Invalid bridge response' });
+      }
+      return;
+    }
+    if (window.__ymNativeResolveHandlers) {
+      for (const fn of window.__ymNativeResolveHandlers) {
+        try {
+          if (fn(reqId, jsonStr) === true) return;
+        } catch (_) {}
+      }
+    }
+    if (prevNativeResolve) {
+      try { prevNativeResolve(reqId, jsonStr); } catch (_) {}
     }
   };
 
@@ -79,8 +96,14 @@
     storage: {
       local: {
         get: function (keys) {
+          const isDefaultsObj = !!(keys && typeof keys === 'object' && !Array.isArray(keys));
           const list = Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(keys || {}));
-          return callNative('storageGet', { keys: list });
+          return callNative('storageGet', { keys: list }).then(function (res) {
+            if (isDefaultsObj && res && typeof res === 'object') {
+              return Object.assign({}, keys, res);
+            }
+            return res;
+          });
         },
         set: function (items) {
           return callNative('storageSet', items || {});

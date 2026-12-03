@@ -5,8 +5,8 @@ import org.json.JSONObject
 
 /**
  * Packages the verbatim files from Iakovyt/Yandex-Music-UnCensored (v0.4.7):
- * - document_start: chrome-shim.js, core.js, player.js, bridge.js (hooks webpack before bundle init)
- * - DOMContentLoaded: CSS + search.js (with floating launcher hidden per user request) + visual scripts + media-bridge.js
+ * - document_start: media-bridge.js, core.js, chrome-shim.js, player.js, bridge.js (hooks MediaSession, HTMLMediaElement & webpack before bundle init)
+ * - DOMContentLoaded: CSS + settings-entry.js + search.js (with floating launcher hidden) + visual scripts
  */
 object ExtensionInjector {
     private val CSS_FILES = listOf(
@@ -16,14 +16,14 @@ object ExtensionInjector {
     )
 
     private val EARLY_JS_FILES = listOf(
-        "shim/chrome-shim.js",
+        "shim/media-bridge.js",
         "extension/core.js",
+        "shim/chrome-shim.js",
         "extension/player.js",
         "extension/bridge.js",
     )
 
     private val DOM_JS_FILES = listOf(
-        "shim/media-bridge.js",
         "shim/settings-entry.js",
         "extension/search.js",
         "extension/theme.js",

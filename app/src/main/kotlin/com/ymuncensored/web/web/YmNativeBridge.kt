@@ -8,22 +8,142 @@ import com.ymuncensored.web.YmWebApp
 import com.ymuncensored.web.media.WebMediaSnapshot
 import com.ymuncensored.web.media.WebPlaybackService
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Asynchronous JS <-> Kotlin bridge implementing chrome.runtime & chrome.storage
- * for the verbatim Yandex-Music-UnCensored v0.4.7 scripts, plus MediaSession sync.
+ * for the verbatim Yandex-Music-UnCensored v0.4.7 scripts, plus MediaSession & LRCLIB lyrics sync.
  */
 class YmNativeBridge(
     private val webViewProvider: () -> WebView?,
     private val onOpenSettings: () -> Unit = {},
+    private val onRouteChangedCallback: (String) -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val lyricsCache = ConcurrentHashMap<String, String>()
+    private val lyricsClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build()
 
     @JavascriptInterface
     fun openSettings() {
         mainHandler.post { onOpenSettings() }
+    }
+
+    @JavascriptInterface
+    fun onRouteChanged(url: String) {
+        mainHandler.post { onRouteChangedCallback(url) }
+    }
+
+    @JavascriptInterface
+    fun fetchLyrics(reqId: String, title: String, artist: String, durationSec: Int) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        if (cleanTitle.isEmpty()) {
+            resolveJs(reqId, JSONObject().put("ok", false).put("error", "Нет названия трека").toString())
+            return
+        }
+        val cacheKey = "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|$durationSec"
+        lyricsCache[cacheKey]?.let { cached ->
+            resolveJs(reqId, cached)
+            return
+        }
+        YmWebApp.instance.appScope.launch {
+            val resultJson = try {
+                queryLrclib(cleanTitle, cleanArtist, durationSec)
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", e.message ?: "Ошибка загрузки текста").toString()
+            }
+            if (JSONObject(resultJson).optBoolean("ok", false)) {
+                if (lyricsCache.size > 80) lyricsCache.clear()
+                lyricsCache[cacheKey] = resultJson
+            }
+            resolveJs(reqId, resultJson)
+        }
+    }
+
+    private fun queryLrclib(title: String, artist: String, durationSec: Int): String {
+        val getBuilder = "https://lrclib.net/api/get".toHttpUrl().newBuilder()
+            .addQueryParameter("track_name", title)
+        if (artist.isNotEmpty()) getBuilder.addQueryParameter("artist_name", artist)
+        if (durationSec > 0) getBuilder.addQueryParameter("duration", durationSec.toString())
+
+        val getReq = Request.Builder()
+            .url(getBuilder.build())
+            .header("User-Agent", "YmUnCensoredWeb/0.4.7 (Android)")
+            .build()
+
+        lyricsClient.newCall(getReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val body = resp.body?.string().orEmpty().trim()
+                if (body.startsWith("{")) {
+                    val obj = JSONObject(body)
+                    val synced = obj.optString("syncedLyrics", "").trim()
+                    val plain = obj.optString("plainLyrics", "").trim()
+                    if (synced.isNotEmpty() || plain.isNotEmpty()) {
+                        return JSONObject()
+                            .put("ok", true)
+                            .put("synced", synced)
+                            .put("plain", plain)
+                            .put("source", "LRCLIB")
+                            .toString()
+                    }
+                }
+            }
+        }
+
+        val searchQuery = if (artist.isNotEmpty()) "$title $artist" else title
+        val searchUrl = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
+            .addQueryParameter("q", searchQuery)
+            .build()
+
+        val searchReq = Request.Builder()
+            .url(searchUrl)
+            .header("User-Agent", "YmUnCensoredWeb/0.4.7 (Android)")
+            .build()
+
+        lyricsClient.newCall(searchReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                return JSONObject().put("ok", false).put("error", "Текст не найден (HTTP ${resp.code})").toString()
+            }
+            val body = resp.body?.string().orEmpty().trim()
+            if (!body.startsWith("[")) {
+                return JSONObject().put("ok", false).put("error", "Текст для этого трека не найден").toString()
+            }
+            val arr = JSONArray(body)
+            var bestSynced = ""
+            var bestPlain = ""
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val synced = item.optString("syncedLyrics", "").trim()
+                val plain = item.optString("plainLyrics", "").trim()
+                if (synced.isNotEmpty()) {
+                    bestSynced = synced
+                    bestPlain = plain
+                    break
+                }
+                if (bestPlain.isEmpty() && plain.isNotEmpty()) {
+                    bestPlain = plain
+                }
+            }
+            return if (bestSynced.isNotEmpty() || bestPlain.isNotEmpty()) {
+                JSONObject()
+                    .put("ok", true)
+                    .put("synced", bestSynced)
+                    .put("plain", bestPlain)
+                    .put("source", "LRCLIB")
+                    .toString()
+            } else {
+                JSONObject().put("ok", false).put("error", "Текст для этого трека не найден").toString()
+            }
+        }
     }
 
     @JavascriptInterface

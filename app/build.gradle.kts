@@ -12,8 +12,8 @@ android {
         applicationId = "com.ymuncensored.web"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.4.7-web.1"
+        versionCode = 7
+        versionName = "0.4.7-v7.1"
     }
 
     buildTypes {
