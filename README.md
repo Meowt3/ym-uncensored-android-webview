@@ -2,12 +2,12 @@
 
 [![Release](https://img.shields.io/github/v/release/Meowt3/ym-uncensored-android-webview?color=fed42b&label=Release)](https://github.com/Meowt3/ym-uncensored-android-webview/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/Meowt3/ym-uncensored-android-webview/releases)
-[![Extension](https://img.shields.io/badge/Extension-v0.4.7-blueviolet)](https://github.com/Iakovyt)
+[![Extension](https://img.shields.io/badge/Extension-v0.4.7-blueviolet)](https://github.com/Iakovyt/Yandex-Music-UnCensored)
 
 Android-обертка на базе WebView для веб-версии **Яндекс Музыки** со встроенным расширением **Yandex-Music-UnCensored v0.4.7**, поддержкой кастомной базы треков, фоновым воспроизведением и синхронизированными текстами песен (LRCLIB) для замененных треков.
 
-> **Автор оригинального расширения:** [github.com/Iakovyt](https://github.com/Iakovyt)  
-> Проект использует скрипты расширения **Yandex-Music-UnCensored** от [Iakovyt](https://github.com/Iakovyt) через нативный Android-мост `chrome.runtime` / `chrome.storage`.
+> **Автор оригинального расширения:** [Iakovyt](https://github.com/Iakovyt)  
+> **Репозиторий автора:** [github.com/Iakovyt/Yandex-Music-UnCensored](https://github.com/Iakovyt/Yandex-Music-UnCensored)
 
 ## Возможности
 
@@ -23,11 +23,11 @@ Android-обертка на базе WebView для веб-версии **Янд
 
 | Файл | Архитектура | Для каких устройств |
 | :--- | :--- | :--- |
-| `*-arm64-v8a.apk` | ARM 64-bit | Большинство современных смартфонов Android (рекомендуется) |
-| `*-armeabi-v7a.apk` | ARM 32-bit | Старые и бюджетные 32-битные устройства Android |
-| `*-x86_64.apk` | x86 64-bit | Эмуляторы (Android Studio, WSA), планшеты/ПК на x86_64 |
-| `*-x86.apk` | x86 32-bit | Старые 32-битные эмуляторы и устройства на Intel x86 |
-| `*-universal.apk` | Все ABI | Универсальный APK, если не уверены в архитектуре устройства |
+| `YM-UnCensored-Web-0.4.7-arm64-v8a.apk` | ARM 64-bit | Большинство современных смартфонов Android (рекомендуется) |
+| `YM-UnCensored-Web-0.4.7-armeabi-v7a.apk` | ARM 32-bit | Старые и бюджетные 32-битные устройства Android |
+| `YM-UnCensored-Web-0.4.7-x86_64.apk` | x86 64-bit | Эмуляторы (Android Studio, WSA), планшеты/ПК на x86_64 |
+| `YM-UnCensored-Web-0.4.7-x86.apk` | x86 32-bit | Старые 32-битные эмуляторы и устройства на Intel x86 |
+| `YM-UnCensored-Web-0.4.7-universal.apk` | Все ABI | Универсальный APK, если не уверены в архитектуре устройства |
 
 > Если ранее была установлена Debug-сборка или версия с другой подписью — удалите ее перед установкой.
 
@@ -39,9 +39,9 @@ Android-обертка на базе WebView для веб-версии **Янд
 ./gradlew :app:assembleRelease
 ```
 
-Готовые APK будут находиться в `app/build/outputs/apk/release/`.
+Готовый APK будет находиться в `app/build/outputs/apk/release/`.
 
 ## Благодарности
 
-- **[Iakovyt](https://github.com/Iakovyt)** — автор оригинального расширения **Yandex-Music-UnCensored** и ядра подмены треков.
+- **[Iakovyt](https://github.com/Iakovyt)** ([Yandex-Music-UnCensored](https://github.com/Iakovyt/Yandex-Music-UnCensored)) — автор оригинального расширения **Yandex-Music-UnCensored** и ядра подмены треков.
 - **[LRCLIB](https://lrclib.net)** — открытая база синхронизированных текстов песен.
